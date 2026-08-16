@@ -29,6 +29,11 @@ function codecToSortableBigInt(value) {
   return normalized.startsWith('0x') ? BigInt(normalized) : BigInt(normalized || '0');
 }
 
+function isRegisterNetworkCall(callName) {
+  return /^(registerNetwork|register_network|registerNetworkWithIdentity|register_network_with_identity)$/i
+    .test(String(callName || ''));
+}
+
 function extractSubtensorCalls(ext) {
   if (!ext || !ext.method) return [];
   const signer = ext.signer ? ext.signer.toString() : 'unsigned';
@@ -266,6 +271,7 @@ function decodeSubtensorEvent(event, blockNumber = null, extrinsicIndex = null) 
 
 module.exports = {
   codecToSortableBigInt,
+  isRegisterNetworkCall,
   extractSubtensorCalls,
   getCallKey,
   decodeSubtensorEvent

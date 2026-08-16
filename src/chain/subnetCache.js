@@ -191,23 +191,8 @@ async function getNextPruneCandidate(currentBlock) {
 
 async function getSubnetPrice(netuid) {
   if (!subtensorClient.isConnected()) return null;
-  
-  let priceVal = await subtensorClient.rpcSwapCurrentAlphaPrice(netuid);
-  if (priceVal) return BigInt(priceVal.toString());
-
-  priceVal = await subtensorClient.callGetSubnetInfoV2(netuid);
-  if (priceVal && priceVal.isSome) {
-    const unwrapped = priceVal.unwrap();
-    if (unwrapped.price) return BigInt(unwrapped.price.toString());
-  }
-
-  priceVal = await subtensorClient.callGetSubnetInfo(netuid);
-  if (priceVal && priceVal.isSome) {
-    const unwrapped = priceVal.unwrap();
-    if (unwrapped.price) return BigInt(unwrapped.price.toString());
-  }
-
-  return null;
+  const price = await subtensorClient.callSwapCurrentAlphaPrice(netuid);
+  return price === null || price === undefined ? null : BigInt(price.toString());
 }
 
 function resolveHotkey(netuid) {

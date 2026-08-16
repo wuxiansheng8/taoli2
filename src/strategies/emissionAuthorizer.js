@@ -38,11 +38,12 @@ function matchesSudoKey(parsed, wrappers) {
   }
 }
 
-function isAuthorizedRootCall(parsed) {
+function isAuthorizedRootCall(parsed, { proxyValidated = false } = {}) {
   if (!parsed || !state.chainSudoKey) return false;
 
   const wrappers = Array.isArray(parsed.wrappers) ? parsed.wrappers : [];
-  if (wrappers.some(wrapper => wrapper.section === 'proxy')) return false;
+  const hasProxyWrapper = wrappers.some(wrapper => wrapper.section === 'proxy');
+  if (hasProxyWrapper && !proxyValidated) return false;
 
   const hasRootSudoWrapper = wrappers.some(wrapper =>
     wrapper.section === 'sudo' && ROOT_SUDO_METHODS.has(wrapper.method)

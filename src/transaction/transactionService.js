@@ -5,12 +5,37 @@ const walletService = require('../wallet/walletService');
 const subtensorClient = require('../chain/subtensorClient');
 const subnetCache = require('../chain/subnetCache');
 
+const PRICE_SCALE = 1_000_000_000n;
+const SLIPPAGE_SCALE = 1_000_000n;
+
+function decimalToScaledBigInt(value, scaleDigits) {
+  const match = String(value ?? '').trim().match(/^(\d+)(?:\.(\d+))?(?:e([+-]?\d+))?$/i);
+  if (!match) throw new Error(`Invalid decimal value: ${value}`);
+
+  const fraction = match[2] || '';
+  const digits = BigInt(`${match[1]}${fraction}`);
+  const exponent = Number(match[3] || 0) - fraction.length + scaleDigits;
+  return exponent >= 0
+    ? digits * (10n ** BigInt(exponent))
+    : digits / (10n ** BigInt(-exponent));
+}
+
 function toLimitPricePlanck(maxPriceLimit) {
-  const limit = Number(maxPriceLimit || 0);
-  if (!Number.isFinite(limit) || limit <= 0) {
+  const limit = decimalToScaledBigInt(maxPriceLimit, 9);
+  if (limit <= 0n) {
     throw new Error('Strategy 1 fixed max price must be greater than 0');
   }
-  return BigInt(Math.floor(limit * 1e9));
+  return limit;
+}
+
+function applySlippage(price, slippageLimit) {
+  const slippage = Number(slippageLimit);
+  if (!Number.isFinite(slippage) || slippage <= 0 || slippage > 1) {
+    throw new Error('Slippage limit must be greater than 0 and no more than 1');
+  }
+
+  const parts = decimalToScaledBigInt(slippageLimit, 6);
+  return price + ((price * parts) / SLIPPAGE_SCALE);
 }
 
 function buildFixedLimitStakeTx(hotkey, netuid, amountBigInt, maxPriceLimit, allowPartial = null) {
@@ -35,16 +60,11 @@ function buildCachedSlippageStakeTx(hotkey, netuid, amountBigInt, currentPrice, 
   }
 
   const price = BigInt(currentPrice);
-  const slippage = Number(slippageLimit);
   if (price <= 0n) {
     throw new Error('Current subnet price must be greater than 0');
   }
-  if (!Number.isFinite(slippage) || slippage <= 0 || slippage > 1) {
-    throw new Error('Slippage limit must be greater than 0 and no more than 1');
-  }
 
-  const slippageParts = BigInt(Math.floor(slippage * 1_000_000));
-  const limitPrice = price + ((price * slippageParts) / 1_000_000n);
+  const limitPrice = applySlippage(price, slippageLimit);
   const allowPartial = config.getSettings().allowPartialStaking !== false;
   return subtensorClient.buildAddStakeLimitTx(
     hotkey,
@@ -69,24 +89,23 @@ async function buildStakeTx(hotkey, netuid, amountBigInt, slippageLimit, maxPric
 
       if (currentPrice !== null) {
         const settings = config.getSettings();
-        const priceInTao = Number(currentPrice) / 1e9;
+        const price = BigInt(currentPrice);
+        const maxLimitBig = maxPriceLimit > 0 ? toLimitPricePlanck(maxPriceLimit) : null;
 
         // 二次保底校验最高价格限价
-        if (maxPriceLimit > 0 && priceInTao > maxPriceLimit) {
+        if (maxLimitBig !== null && price > maxLimitBig) {
+          const priceInTao = Number(price) / Number(PRICE_SCALE);
           throw new Error(`Price exceeds limit: current ${priceInTao.toFixed(4)} TAO/Alpha, limit ${maxPriceLimit.toFixed(4)} TAO/Alpha`);
         }
 
         let limitPrice;
         if (slippageLimit > 0 && maxPriceLimit > 0) {
-          const slippageMultiplier = 1.0 + parseFloat(slippageLimit);
-          const slipLimitBig = BigInt(Math.floor(Number(currentPrice) * slippageMultiplier));
-          const maxLimitBig = BigInt(Math.floor(maxPriceLimit * 1e9));
+          const slipLimitBig = applySlippage(price, slippageLimit);
           limitPrice = slipLimitBig < maxLimitBig ? slipLimitBig : maxLimitBig;
         } else if (slippageLimit > 0) {
-          const slippageMultiplier = 1.0 + parseFloat(slippageLimit);
-          limitPrice = BigInt(Math.floor(Number(currentPrice) * slippageMultiplier));
+          limitPrice = applySlippage(price, slippageLimit);
         } else {
-          limitPrice = BigInt(Math.floor(maxPriceLimit * 1e9));
+          limitPrice = maxLimitBig;
         }
 
         const allowPartial = settings.allowPartialStaking !== false;
@@ -105,6 +124,8 @@ async function sendTx(tx, pair, txTimeoutMs = 15000, nonce = null, meta = null) 
   return new Promise(async (resolve) => {
     let unsubscribe = null;
     let settled = false;
+    let txHash = null;
+    const isEmissionDiagnostic = meta?.label?.startsWith('排放开启抢跑');
     const address = pair.address;
     const startTime = Date.now();
 
@@ -137,6 +158,9 @@ async function sendTx(tx, pair, txTimeoutMs = 15000, nonce = null, meta = null) 
     };
 
     const timeout = setTimeout(() => {
+      if (isEmissionDiagnostic) {
+        log('WARN', `[策略4/诊断-超时] 哈希: ${txHash || '未完成签名'} | ${txTimeoutMs}ms 内未收到最终交易回执`);
+      }
       walletService.refreshNonceForwardOnly(address);
       finish({ success: false, error: 'Transaction timeout' });
     }, txTimeoutMs);
@@ -164,6 +188,7 @@ async function sendTx(tx, pair, txTimeoutMs = 15000, nonce = null, meta = null) 
       }
       const signDuration = Date.now() - signStartTime;
       const signedTxHex = tx.toHex();
+      txHash = tx.hash.toHex();
       const signedAt = Date.now();
       const buildDuration = signedAt - startTime;
 
@@ -172,6 +197,14 @@ async function sendTx(tx, pair, txTimeoutMs = 15000, nonce = null, meta = null) 
       const broadcastAt = Date.now();
 
       tx.send(({ status, events, dispatchError }) => {
+        if (isEmissionDiagnostic) {
+          log(
+            'INFO',
+            `[策略4/诊断-回执] 哈希: ${txHash} | 状态: ${status.type} | ` +
+              `已进块: ${status.isInBlock} | 已最终确认: ${status.isFinalized} | ` +
+              `执行错误: ${dispatchError ? dispatchError.toString() : '无'}`
+          );
+        }
         if (status.isInBlock || status.isFinalized) {
           walletService.refreshWalletState(address, true).catch(() => {});
           if (dispatchError) {
@@ -217,6 +250,9 @@ async function sendTx(tx, pair, txTimeoutMs = 15000, nonce = null, meta = null) 
         if (settled && typeof unsub === 'function') unsub();
         else unsubscribe = unsub;
       }).catch(error => {
+        if (isEmissionDiagnostic) {
+          log('ERROR', `[策略4/诊断-订阅异常] 哈希: ${txHash} | 原因: ${error.message}`);
+        }
         walletService.refreshNonceForwardOnly(address);
         finish({ success: false, error: error.message });
       });

@@ -238,20 +238,7 @@ async function connectWs(reason = 'Normal Boot', reconnectCallback) {
         return;
       }
 
-      const api = await ApiPromise.create({
-        provider,
-        rpc: {
-          swap: {
-            currentAlphaPrice: {
-              description: 'Get current alpha price',
-              params: [
-                { name: 'netuid', type: 'u16' }
-              ],
-              type: 'u64'
-            }
-          }
-        }
-      });
+      const api = await ApiPromise.create({ provider });
       
       if (generation !== state.connectGeneration || state.botStatus === 'Stopped') {
         if (api) {
@@ -409,40 +396,18 @@ async function queryRawSubnetToPrune() {
   return null;
 }
 
-async function rpcSwapCurrentAlphaPrice(netuid) {
-  if (!state.api) return null;
-  try {
-    if (state.api.rpc.swap && state.api.rpc.swap.currentAlphaPrice) {
-      return await state.api.rpc.swap.currentAlphaPrice(netuid);
-    }
-  } catch (e) {
-    log('WARN', `获取子网 #${netuid} rpcSwapCurrentAlphaPrice 价格失败: ${e.message}`);
+async function callSwapCurrentAlphaPrice(netuid) {
+  const runtimeApi = state.api?.call?.swapRuntimeApi;
+  if (typeof runtimeApi?.currentAlphaPrice !== 'function') {
+    log('WARN', '当前 Runtime 未暴露 SwapRuntimeApi.currentAlphaPrice。');
+    return null;
   }
-  return null;
-}
-
-async function callGetSubnetInfoV2(netuid) {
-  if (!state.api) return null;
   try {
-    if (state.api.call.subnetInfoRuntimeApi && state.api.call.subnetInfoRuntimeApi.getSubnetInfoV2) {
-      return await state.api.call.subnetInfoRuntimeApi.getSubnetInfoV2(netuid);
-    }
-  } catch (e) {
-    log('WARN', `获取子网 #${netuid} callGetSubnetInfoV2 价格失败: ${e.message}`);
+    return await runtimeApi.currentAlphaPrice(netuid);
+  } catch (error) {
+    log('WARN', `获取子网 #${netuid} 的当前价格失败: ${error.message}`);
+    return null;
   }
-  return null;
-}
-
-async function callGetSubnetInfo(netuid) {
-  if (!state.api) return null;
-  try {
-    if (state.api.call.subnetInfoRuntimeApi && state.api.call.subnetInfoRuntimeApi.getSubnetInfo) {
-      return await state.api.call.subnetInfoRuntimeApi.getSubnetInfo(netuid);
-    }
-  } catch (e) {
-    log('WARN', `获取子网 #${netuid} callGetSubnetInfo 价格失败: ${e.message}`);
-  }
-  return null;
 }
 
 async function querySystemAccount(address) {
@@ -541,9 +506,7 @@ module.exports = {
   callSubnetInfoGetSubnetToPrune,
   rpcSubnetInfoGetSubnetToPrune,
   queryRawSubnetToPrune,
-  rpcSwapCurrentAlphaPrice,
-  callGetSubnetInfoV2,
-  callGetSubnetInfo,
+  callSwapCurrentAlphaPrice,
 
   querySystemAccount,
   querySystemAccountsMulti,

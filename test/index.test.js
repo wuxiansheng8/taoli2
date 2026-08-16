@@ -7,7 +7,12 @@ const privateWallet = require('../src/privateWallet');
 const walletService = require('../src/wallet/walletService');
 const subtensorClient = require('../src/chain/subtensorClient');
 const transactionService = require('../src/transaction/transactionService');
-const { extractSubtensorCalls, getCallKey, decodeSubtensorEvent } = require('../src/chain/parser');
+const {
+  extractSubtensorCalls,
+  getCallKey,
+  decodeSubtensorEvent,
+  isRegisterNetworkCall
+} = require('../src/chain/parser');
 const { getStrategyKeys, validateExecutionPlan } = require('../src/strategies/executor');
 const router = require('../src/strategies/router');
 const dashing = require('../src/strategies/dashing');
@@ -183,7 +188,7 @@ test('extracts emission controls only through supported sudo wrappers', () => {
   assert.equal(sudoAs.callName, 'sudoAs');
 });
 
-test('authorizes only the live sudo key and rejects direct or proxy paths', () => {
+test('authorizes only the live sudo key and requires validated proxy context', () => {
   state.chainSudoKey = '5SudoKey';
   const base = {
     signer: '5SudoKey',
@@ -193,13 +198,15 @@ test('authorizes only the live sudo key and rejects direct or proxy paths', () =
   assert.equal(emissionAuthorizer.isAuthorizedRootCall(base), true);
   assert.equal(emissionAuthorizer.isAuthorizedRootCall({ ...base, signer: '5Fake' }), false);
   assert.equal(emissionAuthorizer.isAuthorizedRootCall({ ...base, wrappers: [] }), false);
-  assert.equal(emissionAuthorizer.isAuthorizedRootCall({
+  const proxied = {
     ...base,
     wrappers: [
       { section: 'proxy', method: 'proxy' },
       { section: 'sudo', method: 'sudo' }
     ]
-  }), false);
+  };
+  assert.equal(emissionAuthorizer.isAuthorizedRootCall(proxied), false);
+  assert.equal(emissionAuthorizer.isAuthorizedRootCall(proxied, { proxyValidated: true }), true);
   state.chainSudoKey = null;
 });
 
@@ -290,6 +297,14 @@ test('builds stable de-duplication keys', () => {
     args: { netuid: { toString: () => '4' } }
   });
   assert.equal(key, '0xhash:0.1:subtensorModule:start_call:4');
+});
+
+test('recognizes both subnet registration call variants', () => {
+  assert.equal(isRegisterNetworkCall('register_network'), true);
+  assert.equal(isRegisterNetworkCall('registerNetwork'), true);
+  assert.equal(isRegisterNetworkCall('register_network_with_identity'), true);
+  assert.equal(isRegisterNetworkCall('registerNetworkWithIdentity'), true);
+  assert.equal(isRegisterNetworkCall('register_limit'), false);
 });
 
 test('normalizes Subtensor events without leaking positional fields', () => {
@@ -441,6 +456,57 @@ test('builds strategy 4 limit price from one subnet price and configured slippag
       hasAddStakeLimit: originals.hasAddStakeLimit,
       buildAddStakeLimitTx: originals.buildAddStakeLimitTx
     });
+  }
+});
+
+test('keeps slippage arithmetic exact above Number.MAX_SAFE_INTEGER', async () => {
+  const originals = {
+    getSettings: config.getSettings,
+    hasAddStakeLimit: subtensorClient.hasAddStakeLimit,
+    buildAddStakeLimitTx: subtensorClient.buildAddStakeLimitTx
+  };
+  let receivedLimit = null;
+  try {
+    config.getSettings = () => ({ allowPartialStaking: true });
+    subtensorClient.hasAddStakeLimit = () => true;
+    subtensorClient.buildAddStakeLimitTx = (...args) => {
+      receivedLimit = args[3];
+      return { args };
+    };
+
+    await transactionService.buildStakeTx(
+      '5Hotkey',
+      12,
+      1_000_000_000n,
+      0.05,
+      0,
+      9_007_199_254_740_993n
+    );
+    assert.equal(receivedLimit, 9_457_559_217_478_042n);
+  } finally {
+    config.getSettings = originals.getSettings;
+    subtensorClient.hasAddStakeLimit = originals.hasAddStakeLimit;
+    subtensorClient.buildAddStakeLimitTx = originals.buildAddStakeLimitTx;
+  }
+});
+
+test('reads subnet price through the spec 445 swap runtime API', async () => {
+  const originalApi = state.api;
+  try {
+    state.api = {
+      call: {
+        swapRuntimeApi: {
+          currentAlphaPrice: async netuid => {
+            assert.equal(netuid, 12);
+            return { toString: () => '2100000000' };
+          }
+        }
+      }
+    };
+    const price = await subtensorClient.callSwapCurrentAlphaPrice(12);
+    assert.equal(price.toString(), '2100000000');
+  } finally {
+    state.api = originalApi;
   }
 });
 
@@ -697,17 +763,18 @@ test('routes all supported trigger calls to the correct strategy handler', async
     emissionWatcher.handlePendingExtrinsic = async () => calls.push('emission');
 
     await router.handlePendingExtrinsic({ callName: 'register_network' });
+    await router.handlePendingExtrinsic({ callName: 'register_network_with_identity' });
     await router.handlePendingExtrinsic({ callName: 'start_call' });
     await router.handlePendingExtrinsic({ callName: 'set_subnet_identity' });
     await router.handlePendingExtrinsic({ callName: 'announce_coldkey_swap' });
     await router.handlePendingExtrinsic({ callName: 'sudo_set_subnet_emission_enabled' });
-    assert.deepEqual(calls, ['register', 'start', 'rename', 'swap', 'emission']);
+    assert.deepEqual(calls, ['register', 'register', 'start', 'rename', 'swap', 'emission']);
 
     await router.handlePendingExtrinsic({
       callName: 'start_call',
       wrappers: [{ section: 'multisig', method: 'asMulti' }]
     });
-    assert.deepEqual(calls, ['register', 'start', 'rename', 'swap', 'emission']);
+    assert.deepEqual(calls, ['register', 'register', 'start', 'rename', 'swap', 'emission']);
   } finally {
     dashing.handleRegisterNetwork = originals.register;
     dashing.handleStartCall = originals.start;
@@ -748,6 +815,41 @@ test('routes only proxy calls accepted by the proxy validator', async () => {
   } finally {
     dashing.handleStartCall = originalStart;
     proxyValidator.validateProxyWrappers = originalValidate;
+  }
+});
+
+test('passes validated proxy trust only to the authorized emission path', async () => {
+  const originalValidate = proxyValidator.validateProxyWrappers;
+  const originalEmission = emissionWatcher.handlePendingExtrinsic;
+  const authorizations = [];
+  const parsed = {
+    section: 'adminUtils',
+    callName: 'sudo_set_subnet_emission_enabled',
+    wrappers: [{ section: 'proxy' }]
+  };
+
+  try {
+    proxyValidator.validateProxyWrappers = async () => ({
+      allowed: true,
+      proxyType: 'NonTransfer',
+      announced: false
+    });
+    emissionWatcher.handlePendingExtrinsic = async (_parsed, authorization) => {
+      authorizations.push(authorization);
+    };
+
+    await router.handlePendingExtrinsic(parsed);
+    assert.deepEqual(authorizations, [{ proxyValidated: true }]);
+
+    proxyValidator.validateProxyWrappers = async () => ({
+      allowed: false,
+      reason: 'not allowed'
+    });
+    await router.handlePendingExtrinsic(parsed);
+    assert.equal(authorizations.length, 1);
+  } finally {
+    proxyValidator.validateProxyWrappers = originalValidate;
+    emissionWatcher.handlePendingExtrinsic = originalEmission;
   }
 });
 

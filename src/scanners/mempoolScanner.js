@@ -1,7 +1,7 @@
 const state = require('../state');
 const config = require('../config');
 const { log } = require('../logger');
-const { extractSubtensorCalls, getCallKey } = require('../chain/parser');
+const { extractSubtensorCalls, getCallKey, isRegisterNetworkCall } = require('../chain/parser');
 const router = require('../strategies/router');
 const subtensorClient = require('../chain/subtensorClient');
 
@@ -89,7 +89,7 @@ class MempoolScanner {
               netuid = Number(parsed.args[0].toString());
             }
 
-            const isReg = /^register(_)?network$/i.test(parsed.callName);
+            const isReg = isRegisterNetworkCall(parsed.callName);
 
             const callKey = getCallKey(parsed);
           const hashEntry = state.getHash(callKey);
@@ -106,7 +106,7 @@ class MempoolScanner {
               isEmissionControl ||
               (
                 /^subtensor(Module)?$/i.test(parsed.section) &&
-                /^(registerNetwork|register_network|setSubnetIdentity|set_subnet_identity|announceColdkeySwap|announce_coldkey_swap|startCall|start_call)$/i.test(parsed.callName)
+                (isReg || /^(setSubnetIdentity|set_subnet_identity|announceColdkeySwap|announce_coldkey_swap|startCall|start_call)$/i.test(parsed.callName))
               )
             ) {
               const handled = await router.handlePendingExtrinsic(parsed, 'Mempool');

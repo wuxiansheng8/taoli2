@@ -238,6 +238,21 @@ class BlockScanner {
           const hotkey = decoded.hotkey;
           const amountTao = decoded.amountTao.toFixed(2);
           const netuid = decoded.netuid;
+          const emissionRun = state.emissionRuns.get(netuid);
+
+          if (emissionRun) {
+            const walletMatched = state.wallets.some(wallet =>
+              wallet.enabled !== false &&
+              wallet.isPrivate !== true &&
+              wallet.pair?.address === coldkey
+            );
+            log(
+              'INFO',
+              `[策略4/诊断-区块事件] 子网: #${netuid} | 区块: #${blockNumber} | ` +
+                `交易位置: ${extrinsicIndex} | Hotkey匹配: ${emissionRun.hotkey === hotkey} | ` +
+                `钱包匹配: ${walletMatched}`
+            );
+          }
 
           const confirmedByEmissionStrategy = emissionFrontrun.confirmStakeAdded({
             netuid,

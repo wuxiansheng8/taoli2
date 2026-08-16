@@ -2,6 +2,7 @@ const dashing = require('./dashing');
 const frontrun = require('./frontrun');
 const emissionWatcher = require('./emissionWatcher');
 const proxyValidator = require('../chain/proxyValidator');
+const { isRegisterNetworkCall } = require('../chain/parser');
 const { log } = require('../logger');
 
 async function handlePendingExtrinsic(parsed, fallbackSource = 'Mempool', blockNum = null, triggerExtras = null) {
@@ -11,6 +12,7 @@ async function handlePendingExtrinsic(parsed, fallbackSource = 'Mempool', blockN
     parsed.wrappers.some(wrapper => wrapper.section === 'proxy');
   const hasMultisigWrapper = Array.isArray(parsed.wrappers) &&
     parsed.wrappers.some(wrapper => wrapper.section === 'multisig');
+  let proxyValidated = false;
 
   if (hasProxyWrapper) {
     const startedAt = Date.now();
@@ -22,6 +24,8 @@ async function handlePendingExtrinsic(parsed, fallbackSource = 'Mempool', blockN
         log('WARN', `[Proxy校验/拒绝] ${parsed.section}.${parsed.callName} | ${validation.reason} | ${elapsedMs}ms`);
         return true;
       }
+
+      proxyValidated = true;
 
       log(
         'INFO',
@@ -37,7 +41,7 @@ async function handlePendingExtrinsic(parsed, fallbackSource = 'Mempool', blockN
   // Multisig origin validation is currently implemented only for strategy 4.
   if (hasMultisigWrapper && !isEmissionControl) return true;
   
-  if (/^register(_)?network$/i.test(callName)) {
+  if (isRegisterNetworkCall(callName)) {
     return dashing.handleRegisterNetwork(parsed);
   } else if (/^(start(_)?call)$/i.test(callName)) {
     return dashing.handleStartCall(parsed, fallbackSource, blockNum, triggerExtras);
@@ -46,7 +50,7 @@ async function handlePendingExtrinsic(parsed, fallbackSource = 'Mempool', blockN
   } else if (/^(announceColdkeySwap|announce_coldkey_swap)$/i.test(callName)) {
     return frontrun.handleColdkeySwap(parsed, fallbackSource, blockNum, triggerExtras);
   } else if (isEmissionControl) {
-    return emissionWatcher.handlePendingExtrinsic(parsed);
+    return emissionWatcher.handlePendingExtrinsic(parsed, { proxyValidated });
   }
   return true;
 }

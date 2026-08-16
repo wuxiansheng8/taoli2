@@ -31,10 +31,10 @@ function parseControlCall(parsed) {
   return { netuid, enabled };
 }
 
-function handlePendingExtrinsic(parsed) {
+function handlePendingExtrinsic(parsed, authorization = {}) {
   const control = parseControlCall(parsed);
   if (!control) return true;
-  if (!authorizer.isAuthorizedRootCall(parsed)) return true;
+  if (!authorizer.isAuthorizedRootCall(parsed, authorization)) return true;
 
   if (!control.enabled) {
     log('INFO', `[排放控制/Pending] 检测到可信的子网 #${control.netuid} 禁止排放指令。`);
