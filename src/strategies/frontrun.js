@@ -286,6 +286,7 @@ async function executeArbitrageStake(netuid, hotkey, strategyId, slippageLimit, 
     timeoutRetries: Math.max(0, definition.timeoutRetries || 0),
     priceMode: 'slippage',
     slippageLimit,
+    fastSign: true,
     label: definition.label,
     extraParams
   };

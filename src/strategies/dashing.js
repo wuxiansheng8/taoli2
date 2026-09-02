@@ -109,7 +109,11 @@ async function handleStartCall(parsed, fallbackSource = 'Mempool', blockNum = nu
             primaryAfterBroadcast = afterBroadcast;
             traceLog(trace, 'INFO', `[新子网打新] 扫到所有者 startCall 激活交易 (${triggerSrc})！子网 #${netuid}，立即执行极速 Staking 抢购！`);
             afterBroadcast.push(() => sendTelegramAlert(tgMsg).catch(() => {}));
-            executeStakingSniping(netuid, targetHotkey, triggerSrc, now, { trace, afterBroadcast }).catch(e => {
+            executeStakingSniping(netuid, targetHotkey, triggerSrc, now, {
+              trace,
+              afterBroadcast,
+              latencyTrace: triggerExtras?.latencyTrace
+            }).catch(e => {
               state.deleteAction(actionKey);
               log('ERROR', `[新子网打新] 触发 startCall 抢购失败: ${e.message}`);
             });
@@ -174,6 +178,7 @@ async function executeStakingSniping(netuid, hotkey, triggerSource = 'Unknown', 
     timeoutRetries: Math.max(0, settings.dashingTimeoutRetries || 0),
     priceMode: 'fixed',
     maxPriceLimit,
+    fastSign: true,
     label,
     extraParams: {
       ...extraParams,

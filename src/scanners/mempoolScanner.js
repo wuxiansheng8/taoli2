@@ -4,8 +4,13 @@ const { log } = require('../logger');
 const { extractSubtensorCalls, getCallKey } = require('../chain/parser');
 const router = require('../strategies/router');
 const subtensorClient = require('../chain/subtensorClient');
+const ActionDispatcher = require('./actionDispatcher');
+const { createLatencyTrace } = require('../telemetry/latencyTrace');
 
 class MempoolScanner {
+  constructor() {
+    this.dispatcher = new ActionDispatcher(3);
+  }
   start() {
     const settings = config.getSettings();
     const pollInterval = Math.max(1, settings.mempoolPollIntervalMs || 1);
@@ -48,6 +53,7 @@ class MempoolScanner {
       }
 
       const now = Date.now();
+      const pollT1 = Date.now();
 
       // 限制每 10 秒清理一次过期的 seenHashes 和 seenActions 缓存
       if (now - state.lastTtlCleanupTime > 10000) {
@@ -65,8 +71,11 @@ class MempoolScanner {
         }
       }
 
+      const dispatch = [];
       for (const hex of pendingHexs) {
         try {
+          const latencyTrace = createLatencyTrace();
+          latencyTrace.markAt('t1', pollT1);
           let ext;
           if (hex && typeof hex.toHex === 'function') {
             ext = hex;
@@ -74,7 +83,12 @@ class MempoolScanner {
             ext = subtensorClient.createType('Extrinsic', hex.toString());
           }
 
-          const actions = extractSubtensorCalls(ext);
+          const actions = extractSubtensorCalls(ext, {
+            onCallDetected: ({ method }) => {
+              if (/^startCall$/i.test(method) || /^start_call$/i.test(method)) latencyTrace.mark('t2');
+            }
+          });
+          latencyTrace.mark('t3');
           if (actions.length === 0) continue;
 
           for (const parsed of actions) {
@@ -109,16 +123,17 @@ class MempoolScanner {
                 /^(registerNetwork|register_network|setSubnetIdentity|set_subnet_identity|announceColdkeySwap|announce_coldkey_swap|startCall|start_call)$/i.test(parsed.callName)
               )
             ) {
-              const handled = await router.handlePendingExtrinsic(parsed, 'Mempool');
-            state.markHash(callKey, {
+              state.updateHash(callKey, {
                 timestamp: now,
                 netuid,
                 tipTao: parsed.tipTao,
                 isRegisterNetwork: isReg,
-                handled: !!handled
+                handled: false,
+                inFlight: true
               });
+              dispatch.push({ parsed, callKey, urgent: /^(startCall|start_call)$/i.test(parsed.callName), latencyTrace });
             } else {
-            state.markHash(callKey, {
+            state.updateHash(callKey, {
                 timestamp: now,
                 netuid,
                 tipTao: parsed.tipTao,
@@ -130,6 +145,12 @@ class MempoolScanner {
         } catch (err) {
           // Silent error
         }
+      }
+      for (const item of dispatch) {
+        const run = () => router.handlePendingExtrinsic(item.parsed, 'Mempool', null, { latencyTrace: item.latencyTrace });
+        const promise = item.urgent ? this.dispatcher.dispatchUrgent(run) : this.dispatcher.dispatchRegular(run);
+        promise.then(handled => state.updateHash(item.callKey, { timestamp: Date.now(), handled: Boolean(handled), inFlight: false }))
+          .catch(error => state.updateHash(item.callKey, { timestamp: Date.now(), handled: false, inFlight: false, error: error.message }));
       }
     } catch (e) {
       const now = Date.now();

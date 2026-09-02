@@ -129,6 +129,10 @@ class BotState {
     this.seenHashes.set(key, data);
   }
 
+  updateHash(key, patch) {
+    this.seenHashes.set(key, { ...(this.seenHashes.get(key) || {}), ...patch });
+  }
+
   getHashes() {
     return this.seenHashes.entries();
   }

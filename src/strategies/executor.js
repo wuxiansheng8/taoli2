@@ -45,7 +45,9 @@ async function executeTimeoutRetry({
   amountTao,
   priceMode,
   slippageLimit = 0,
-  maxPriceLimit = 0
+  maxPriceLimit = 0,
+  fastSign = false,
+  latencyTrace = null
 }) {
   if (attemptNum > maxRetries) return { success: false, error: 'Max timeout retries reached' };
   if (state.isStrategySuccessful(successKey)) return { success: true };
@@ -80,7 +82,9 @@ async function executeTimeoutRetry({
         slippageLimit,
         maxPriceLimit,
         label: `${label}-超时重试#${attemptNum}`,
-        isPrivate: wallet.isPrivate
+        isPrivate: wallet.isPrivate,
+        fastSign,
+        latencyTrace
       }).then(res => {
         if (res.success) {
           if (!wallet.isPrivate) {
@@ -123,7 +127,9 @@ async function executeTimeoutRetry({
               amountTao,
               priceMode,
               slippageLimit,
-              maxPriceLimit
+              maxPriceLimit,
+              fastSign,
+              latencyTrace
             }).then(resolve);
           } else {
             resolve(res);
@@ -174,7 +180,8 @@ async function executeStrategy(plan) {
     maxPriceLimit, 
     label, 
     timeoutRetries,
-    extraParams
+    extraParams,
+    fastSign = false
   } = plan;
 
   const validationError = validateExecutionPlan(plan);
@@ -310,6 +317,7 @@ async function executeStrategy(plan) {
         for (let i = 0; i < burstCount; i++) {
           try {
             let tx;
+            if (extraParams?.latencyTrace) extraParams.latencyTrace.mark('t4');
             if (priceMode === 'fixed') {
               tx = buildFixedLimitStakeTx(hotkey, netuid, wAmountBigInt, maxPriceLimit);
             } else {
@@ -330,7 +338,9 @@ async function executeStrategy(plan) {
               detectedAt,
               trace,
               afterBroadcast,
-              isPrivate: w.isPrivate
+              isPrivate: w.isPrivate,
+              fastSign,
+              latencyTrace: extraParams?.latencyTrace
             }).then(res => {
               if (res.success) {
                 if (!w.isPrivate) {
@@ -374,7 +384,9 @@ async function executeStrategy(plan) {
                     amountTao: wAmountTao,
                     priceMode,
                     slippageLimit,
-                    maxPriceLimit
+                    maxPriceLimit,
+                    fastSign,
+                    latencyTrace: extraParams?.latencyTrace
                   })
                     .then(retryRes => ({ ...retryRes, isPrivate: w.isPrivate }));
                 }

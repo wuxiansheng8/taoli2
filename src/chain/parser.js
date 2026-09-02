@@ -29,7 +29,7 @@ function codecToSortableBigInt(value) {
   return normalized.startsWith('0x') ? BigInt(normalized) : BigInt(normalized || '0');
 }
 
-function extractSubtensorCalls(ext) {
+function extractSubtensorCalls(ext, options = {}) {
   if (!ext || !ext.method) return [];
   const signer = ext.signer ? ext.signer.toString() : 'unsigned';
   const txHash = ext.hash ? ext.hash.toHex() : 'unknown';
@@ -135,6 +135,7 @@ function extractSubtensorCalls(ext) {
     }
 
     const args = {};
+    if (typeof options.onCallDetected === 'function') options.onCallDetected({ section, method });
     const argsArray = (call.args && typeof call.args.toArray === 'function') ? call.args.toArray() : (call.args || []);
     for (let i = 0; i < argsArray.length; i++) {
       args[i] = argsArray[i];

@@ -4,6 +4,23 @@ const { log, flushTrace } = require('../logger');
 const walletService = require('../wallet/walletService');
 const subtensorClient = require('../chain/subtensorClient');
 const subnetCache = require('../chain/subnetCache');
+const { logLatency } = require('../telemetry/latencyTrace');
+
+function hasFastSignContext() {
+  return Boolean(state.api && state.cachedBlockHash && state.currentBlockHeight > 0);
+}
+
+function createFastSignOptions(nonce) {
+  return {
+    nonce,
+    blockHash: state.cachedBlockHash,
+    era: state.api.registry.createType('ExtrinsicEra', { period: 8, current: state.currentBlockHeight }),
+    genesisHash: state.api.genesisHash,
+    runtimeVersion: state.api.runtimeVersion,
+    signedExtensions: state.api.registry.signedExtensions,
+    version: state.api.extrinsicType
+  };
+}
 
 function toLimitPricePlanck(maxPriceLimit) {
   const limit = Number(maxPriceLimit || 0);
@@ -143,34 +160,24 @@ async function sendTx(tx, pair, txTimeoutMs = 15000, nonce = null, meta = null) 
 
     try {
       const signStartTime = Date.now();
-      if (meta?.fastSign) {
-        if (!state.api || !state.cachedBlockHash || state.currentBlockHeight <= 0) {
-          throw new Error('Fast signing context is not ready');
-        }
-        tx.sign(pair, {
-          nonce: reservedNonce,
-          blockHash: state.cachedBlockHash,
-          era: state.api.registry.createType('ExtrinsicEra', {
-            period: 8,
-            current: state.currentBlockHeight
-          }),
-          genesisHash: state.api.genesisHash,
-          runtimeVersion: state.api.runtimeVersion,
-          signedExtensions: state.api.registry.signedExtensions,
-          version: state.api.extrinsicType
-        });
+      meta?.latencyTrace?.mark('t5');
+      if (meta?.fastSign && hasFastSignContext()) {
+        tx.sign(pair, createFastSignOptions(reservedNonce));
       } else {
         await tx.signAsync(pair, options);
       }
       const signDuration = Date.now() - signStartTime;
       const signedTxHex = tx.toHex();
+      meta?.latencyTrace?.mark('t6');
       const signedAt = Date.now();
       const buildDuration = signedAt - startTime;
 
       const callDetails = `${tx.method.section}.${tx.method.method}`;
+      meta?.latencyTrace?.mark('t7a');
       subtensorClient.broadcastSignedTx(signedTxHex);
       const broadcastAt = Date.now();
 
+      meta?.latencyTrace?.mark('t7b');
       tx.send(({ status, events, dispatchError }) => {
         if (status.isInBlock || status.isFinalized) {
           walletService.refreshWalletState(address, true).catch(() => {});
@@ -230,6 +237,7 @@ async function sendTx(tx, pair, txTimeoutMs = 15000, nonce = null, meta = null) 
           setImmediate(fn);
         }
       }
+      if (meta?.latencyTrace) logLatency(log, meta.latencyTrace, meta.label || callDetails);
       const latencyStr = (meta && meta.detectedAt) ? ` | 距交易池触发: ${broadcastAt - meta.detectedAt}ms` : '';
       if (!meta || !meta.isPrivate) {
         log(
